@@ -32,7 +32,7 @@ if [ ! -f "$out/src/build-tools/Uglify-ES/uglify-es/bin/uglifyjs" ]; then
     (cd "$here" && git ls-files -z build-tools/Uglify-ES | xargs -0 tar -cf -) | tar -xf - -C "$out/src"
 fi
 
-docker run --rm --platform linux/amd64 -v "$out/src":/b -w /b node:20-bullseye bash -c "
+docker run --rm --platform linux/amd64 -v "$out/src":/b -w /b node:24-trixie bash -c "
 set -e
 (cd build-tools/Uglify-ES/uglify-es && npm install --omit=dev --ignore-scripts --no-audit --no-fund --silent)
 touch /tmp/stamp; sleep 1
