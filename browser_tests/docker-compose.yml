@@ -1,0 +1,34 @@
+# The site with a throwaway, in-memory Datastore emulator. Nothing here can reach
+# the real database: the project id is a dummy and the emulator is always set.
+name: glowscript-browser-tests
+
+services:
+  datastore:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    command: gcloud beta emulators datastore start --host-port=0.0.0.0:8081 --project glowscript-dev --no-store-on-disk
+
+  web:
+    build: ..
+    command: flask --app main run --host 0.0.0.0 --port 8080
+    depends_on: [datastore]
+    volumes:
+      # IDE_JS=/path/to/another/ide.js runs the tests against that version
+      - ${IDE_JS:-../ide/ide.js}:/app/ide/ide.js:ro
+    environment:
+      DATASTORE_EMULATOR_HOST: datastore:8081
+      DATASTORE_PROJECT_ID: glowscript-dev
+      GOOGLE_CLOUD_PROJECT: glowscript-dev
+      GLOWSCRIPT_RUNNING_LOCALLY: "true"
+
+  tests:
+    image: mcr.microsoft.com/playwright/python:v1.55.0-noble
+    depends_on: [web]
+    ipc: host
+    network_mode: service:web  # the site only accepts API calls addressed to localhost:8080
+    volumes:
+      - .:/browser_tests:ro
+    working_dir: /browser_tests
+    environment:
+      EDITOR_URL: http://localhost:8080
+      PYTHONDONTWRITEBYTECODE: "1"
+    entrypoint: ["sh", "-c", "pip install -q --break-system-packages --root-user-action=ignore playwright==1.55.0 pytest==7.4.0 pytest-xdist==3.6.1 && exec pytest -p no:cacheprovider -n 4 \"$$@\"", "pytest"]
