@@ -180,7 +180,7 @@ $(function () {
             throw new Error("Unknown API route")
         }
     }
-    function apiGet(route, callback) {
+    function apiGet(route, callback, onError) {
         var url = apiURL(route)
         $.ajax({
             type: 'GET',
@@ -189,10 +189,11 @@ $(function () {
             success: callback,
             error: function (xhr, message, exc) {
                 apiError("API GET" + message + " getting " + url + ": " + exc)
+                if (onError) onError()
             }
         })
     }
-    function apiPut(route, data, callback) {
+    function apiPut(route, data, callback, onError) {  // onError, if given, replaces the alert
         var url = apiURL(route)
         $.ajax({
             type: 'PUT',
@@ -202,7 +203,8 @@ $(function () {
             dataType: 'text',  // actually nothing?
             success: callback,
             error: function (xhr, message, exc) {
-                apiError("API " + message + " saving " + url + ": " + exc)
+                if (onError) onError()
+                else apiError("API " + message + " saving " + url + ": " + exc)
             }
         })
     }
@@ -271,7 +273,8 @@ $(function () {
         var saving = false
         var savingSource = getProgramSource()
         var saveDelay
-        var onSavedCallback
+        var onSavedCallback, onFailedCallback
+        var retryDelay = 5000
 
         function saveNow() {
             if (saveTimeout) { clearTimeout(saveTimeout); saveTimeout = null; }
@@ -288,21 +291,37 @@ $(function () {
             //if (descriptionCommentMatch) save.description = descriptionCommentMatch[1]
 
             setStatus("Saving...")
-            apiPut(uri, save, saved)
+            apiPut(uri, save, saved, failed)
         }
 
         function saved() {
             saving = false
             // If there's been another change, do another delayed save
             if (getProgramSource() !== savingSource)
-                saveAfter(saveDelay)
+                saveAfter(saveDelay, onSavedCallback, onFailedCallback)
             else {
                 setStatus("Saved")
                 if (onSavedCallback) onSavedCallback()
             }
         }
 
-        function saveAfter(ms, onSaved) {
+        function failed() {
+            // Without this, one failed save would leave "saving" set and nothing would be saved again.
+            saving = false
+            savingSource = null // what the server has is unknown, so the next save must be sent
+            if (onFailedCallback) {
+                var callback = onFailedCallback
+                onSavedCallback = onFailedCallback = undefined
+                setStatus("Not saved")
+                callback()
+            } else {
+                setStatus("Not saved; trying again")
+                if (saveTimeout) clearTimeout(saveTimeout)
+                saveTimeout = setTimeout(saveNow, retryDelay)
+            }
+        }
+
+        function saveAfter(ms, onSaved, onFailed) {
             if (!saving && getProgramSource() === savingSource) {
                 if (onSaved) onSaved()
                 return
@@ -311,6 +330,7 @@ $(function () {
             setStatus("Modified")
             saveDelay = ms
             onSavedCallback = onSaved
+            onFailedCallback = onFailed
             if (saveTimeout) clearTimeout(saveTimeout)
             saveTimeout = setTimeout(saveNow, saveDelay)
         }
@@ -324,8 +344,12 @@ $(function () {
     onNavigate.on( getLoginStatus )
     function getLoginStatus( cb ) {
         apiGet({login:1}, function(stat) {
+            if (stat === null) { setTimeout(function () { getLoginStatus(cb) }, 250); return }
             onLoginStatusChange(stat)
             cb() 
+        }, function () { // check again at the next navigation
+            onNavigate.on( getLoginStatus )
+            leaving = false
         })
     }
     function onLoginStatusChange(stat) {
@@ -516,9 +540,33 @@ $(function () {
     }
     window.ideNavigate = navigate
     var navigatingTo = null
+    var leaving = false // true while waiting for the current page (e.g. for its last save)
+    var pageNumber = 0  // changes whenever a page is opened, so late replies can tell that they are stale
     window.onhashchange = function () {
         navigatingTo = router()
-        onNavigate.trigger( function() { pages[ navigatingTo.page ]( navigatingTo ) } )
+        if (leaving) return // when the current page is ready, we go to the latest destination
+        leaving = true
+        onNavigate.trigger( function() {
+            leaving = false
+            pageNumber++
+            pages[ navigatingTo.page ]( navigatingTo )
+        } )
+    }
+    // Leave an editor only when its text is saved, or the user agrees to lose the changes.
+    function leaveEditor(save, editRoute, close) {
+        onNavigate.on(function leave(cb) {
+            save(0, function () { close(); cb() }, function () {
+                if (confirm("Your latest changes could not be saved.\n\nOK: leave this page and lose them.\nCancel: stay here, so you can copy your program or try again.")) {
+                    close()
+                    cb()
+                } else {
+                    window.history.replaceState(null, null, unroute(editRoute))
+                    leaving = false
+                    onNavigate.on(leave)
+                    save(1000)
+                }
+            })
+        })
     }
 
     var d = new Date()
@@ -1423,11 +1471,13 @@ $(function () {
         if (!isWritable) page.find(".readonly").removeClass("template")
 
         pageBody.html(page)
+        var thisPage = pageNumber
 
         // I (David Scherer) decided to process shortcuts myself instead of relying on ACE, because 
         // ACE might not always have focus
         $(document).keydown( shortcutKey )
-        onNavigate.on( function(cb) { $(document).off("keydown", shortcutKey); cb() } )
+        if (!isWritable) onNavigate.on( function(cb) { closeEditor(); cb() } )
+        function closeEditor() { $(document).off("keydown", shortcutKey) }
         function shortcutKey(ev) {
             // Ctrl-1: Run
             // I (David Scherer) haven't figured out how to change or disable keyboard shortcuts in ACE, 
@@ -1445,7 +1495,12 @@ $(function () {
             }
         }
 
+        // If the user leaves before the program arrives, there is nothing to save.
+        var loaded = false
+        if (isWritable) onNavigate.on( function(cb) { if (!loaded) closeEditor(); cb() } )
+
         apiGet( {user:username, folder:folder, program:program}, function (progData) {
+            if (thisPage !== pageNumber) return // the user has moved on
         	page.find(".prog-datetime").text(date_to_string(progData.datetime))
         	// program is the name of the file; progData.source is the program source in that file
         	var lang = parseVersionHeader(progData.source).lang
@@ -1461,7 +1516,8 @@ $(function () {
 	                    function (status) { page.find(".program-status").text(" ("+status+")") }
 	                )
 	                // Save immediately when navigating away from this page
-	                onNavigate.on(function (cb) { save(0, cb) })
+	                loaded = true
+	                leaveEditor(save, route, closeEditor)
 	                editor.change = function () {
 	                    save(1000)  // Save after 1 second of not typing
 	                }
@@ -1483,7 +1539,8 @@ $(function () {
 	                    function (status) { page.find(".program-status").text(" ("+status+")") }
 	                )
 	                // Save immediately when navigating away from this page
-	                onNavigate.on(function (cb) { save(0, cb) })
+	                loaded = true
+	                leaveEditor(save, route, closeEditor)
 	                editor.getSession().on('change', function () {
 	                    save(1000)  // Save after 1 second of not typing
 	                })
