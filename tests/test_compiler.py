@@ -92,3 +92,65 @@ def test_unary_operators_and_power_match_python(compiler):
              if not (isinstance(got[e], list) and got[e][1] == x
                      and got[e][0] == pytest.approx(eval(e), rel=1e-12))}
     assert wrong == {}
+
+
+# A list comprehension is compiled by RapydScript to a plain IIFE. The await
+# transform adds await to calls inside it (user functions, and imported helpers
+# such as random.randint), which made the whole program a SyntaxError. The
+# compiler must make those comprehension IIFEs async and await the call.
+GLOW_RUNNER = r"""
+const fs = require("fs"), vm = require("vm");
+const args = JSON.parse(process.env.GLOW_ARGS);
+const ctx = { console, setTimeout, clearTimeout, navigator: { userAgent: "node" },
+              document: {}, location: { href: "http://localhost/" } };
+ctx.window = ctx; ctx.self = ctx; vm.createContext(ctx);
+for (const f of args.files) vm.runInContext(fs.readFileSync(f, "utf8"), ctx);
+const out = ctx.glowscript_compile(args.src, { lang: "vpython" });
+const result = {
+  async_comprehensions: (out.match(/\(await \(async function\(\) \{\s*var ρσ_Iter/g) || []).length,
+  plain_comprehensions: (/\(\s*function\(\) \{\s*var ρσ_Iter/.test(out)),
+};
+try {
+  new vm.Script(out);
+  result.parses = true;
+} catch (e) {
+  result.parses = false;
+  result.error = e.message;
+}
+console.log(JSON.stringify(result));
+"""
+
+GLOW_BUNDLES = [
+    ROOT / "package" / "RScompiler.3.2.min.js",
+    ROOT / "package" / "compiler.3.2.min.js",
+]
+
+GLOW_CASES = [
+    # The two cases from the issue: an imported helper and a user function.
+    ("from random import randint\nprint([randint(-2, 2) for i in range(20)])\n", 1, False),
+    ("def f(a):\n    return a\nprint([f(i) for i in range(3)])\n", 1, False),
+    # Nested comprehension: both IIFEs must become async.
+    ("def f(a):\n    return a\nprint([[f(j) for j in range(i)] for i in range(3)])\n", 2, False),
+    # A built-in-only comprehension has no await and stays a plain IIFE.
+    ("from random import random\nprint([random() for i in range(3)])\n", 0, True),
+]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.parametrize("body,async_count,has_plain", GLOW_CASES)
+def test_list_comprehension_with_awaited_calls_parses(body, async_count, has_plain):
+    import os
+
+    env = os.environ.copy()
+    env["GLOW_ARGS"] = json.dumps({
+        "files": [str(f) for f in GLOW_BUNDLES],
+        "src": "GlowScript 3.2 VPython\n" + body,
+    })
+    proc = subprocess.run(
+        ["node", "-e", GLOW_RUNNER],
+        capture_output=True, text=True, timeout=60, check=True, env=env,
+    )
+    result = json.loads(proc.stdout)
+    assert result["parses"] is True, result.get("error")
+    assert result["async_comprehensions"] == async_count
+    assert result["plain_comprehensions"] is has_plain
