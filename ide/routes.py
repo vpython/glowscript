@@ -327,7 +327,7 @@ def authorize_user(username):
         logged_in_email = auth.get_user_info().get('email')
         ndb_user = ndb.Key("User", username).get()
         if not ndb_user or ndb_user.email != logged_in_email or flask.request.headers.get('X-CSRF-Token') != ndb_user.secret:
-            print("user not authorized username:%s logged_in_email: %s ndb_user.email %s" % (str(username), str(logged_in_email), str(ndb_user.email)))
+            print("user not authorized username:%s" % username)
             return False
         return True
     else:
@@ -567,6 +567,9 @@ def ApiUserFolder(username, foldername):
         
     elif flask.request.method == 'DELETE':
 
+        if not authorize_user(user):
+            return flask.make_response("Unauthorized", 401)
+
         ndb_folder = ndb.Key("User", user, "Folder", folder).get()
         if not ndb_folder:
             return flask.make_response("Not found", 403)
@@ -779,6 +782,9 @@ def ApiUserProgramCopy(username, foldername, programname, optionname, oldfoldern
         return flask.make_response(errorMsg, code)
         
     user, folder, program, option, oldfolder, oldprogram = names
+
+    if not authorize_user(user):
+        return flask.make_response("Unauthorized", 401)
 
     ndb_folder = ndb.Key("User",user,"Folder",folder).get()
     if not ndb_folder:

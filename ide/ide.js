@@ -228,6 +228,7 @@ $(function () {
         $.ajax({
             type: 'PUT',
             url: url,
+            headers: { 'X-CSRF-Token': loginStatus.secret },
             success: callback,
             error: function (xhr, message, exc) {
                 apiError("API " + message + " copy or rename " + url + ": " + exc)
