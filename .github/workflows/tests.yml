@@ -1,0 +1,59 @@
+# Runs on every pull request and every push to master.
+#
+#   tests     the unit suite (tests/, without the browser e2e tests, which need a
+#             running server; see tests/e2e/README.md). Node is installed so that
+#             tests/test_compiler.py runs instead of skipping, and Chromium so that
+#             tests/test_rate_timing.py can run lib/ in a real browser.
+#   packages  rebuilds the 3.2 package/*.min.js from source and fails if any of them
+#             differs from the committed file, so a change to lib/ ships with its
+#             rebuilt package, and a committed package holds only what its source says.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # Local mode: placeholder session key, no Secret Manager. The Datastore client
+      # is built at import time and needs the emulator variable to skip credentials;
+      # the tests mock Datastore, so no emulator runs.
+      GLOWSCRIPT_RUNNING_LOCALLY: "true"
+      DATASTORE_EMULATOR_HOST: localhost:8081
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"   # app.yaml runtime
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: pip install -r requirements.txt -r requirements-test.txt
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest --ignore=tests/test_e2e.py -ra
+
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rebuild the 3.2 packages and compare with the committed ones
+        run: |
+          ./build_docker.sh . "$RUNNER_TEMP/build" | tee "$RUNNER_TEMP/build.log"
+          if grep -q CHANGED "$RUNNER_TEMP/build.log"; then
+            echo "::error::package/*.min.js does not match lib/. Rebuild with ./build_docker.sh and commit the CHANGED packages (docs/MakingNewVersion.txt)."
+            exit 1
+          fi
