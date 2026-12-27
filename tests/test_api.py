@@ -78,6 +78,7 @@ def test_api_user_folder_put(client):
 
 def test_api_user_folder_delete_non_empty(client):
     with patch('ide.routes.parseUrlPath') as mock_parse, \
+         patch('ide.routes.authorize_user', return_value=True), \
          patch('ide.routes.ndb.Key') as mock_key, \
          patch('ide.routes.Program.query') as mock_program_query:
         mock_parse.return_value = (['testuser', 'MyPrograms'], MagicMock(), 'test@example.com')
@@ -88,6 +89,7 @@ def test_api_user_folder_delete_non_empty(client):
 
 def test_api_user_folder_delete_empty(client):
     with patch('ide.routes.parseUrlPath') as mock_parse, \
+         patch('ide.routes.authorize_user', return_value=True), \
          patch('ide.routes.ndb.Key') as mock_key, \
          patch('ide.routes.Program.query') as mock_program_query:
         mock_parse.return_value = (['testuser', 'MyPrograms'], MagicMock(), 'test@example.com')
