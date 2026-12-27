@@ -12,6 +12,7 @@ from authlib.common.security import generate_token
 from requests.exceptions import RequestException
 import json, base64
 import os
+import re
 from urllib.parse import urlparse, urlunparse
 
 from . import app
@@ -177,6 +178,30 @@ def get_user_info():
 
     return session.get('user') or {}
 
+OUR_HOSTS = ('glowscript.org', 'www.glowscript.org', 'legacy.webvpython.org')
+
+def is_our_host(host):
+    """
+    May a sign-in be passed on to this host? Whoever receives it can finish it, so only exact
+    names will do: the site itself, a developer's own machine, or a deployed version of this
+    project. Those start with a digit, which a project's name can't, so no other project fits.
+    """
+    if not isinstance(host, str):
+        return False
+    project = re.escape(os.environ.get('GOOGLE_CLOUD_PROJECT') or 'glowscript')
+    return (host in OUR_HOSTS
+            or re.fullmatch(r'localhost(:[0-9]+)?', host) is not None
+            or re.fullmatch(r'[0-9]{8}t[0-9]{6}-dot-' + project + r'\.appspot\.com', host) is not None)
+
+def get_return_host(state):
+    """
+    The host where a sign-in started, from the state that login() made, or None if unreadable.
+    """
+    try:
+        return json.loads(base64.b64decode(state)).get('dstHost')
+    except (ValueError, AttributeError):
+        return None
+
 @app.route('/google/login')
 def login():
     """
@@ -198,10 +223,11 @@ def auth():
     stateEncoded = request.args.get('state')
 
     if stateEncoded:
-        stateDict = json.loads(base64.b64decode(stateEncoded.encode()).decode())
-        app.logger.info("got state:" + str(stateDict))
-        dstHost = stateDict.get('dstHost')
+        dstHost = get_return_host(stateEncoded)
         if dstHost != auth_host:                  # check to see if we are the final server
+            if not is_our_host(dstHost):          # never hand a sign-in to anyone else
+                app.logger.warning("Sign-in not passed on to %r", dstHost)
+                return redirect('/')
             oldURL = urlparse(request.url)        # we must be the Google Listed server, redirect
             if dstHost.startswith('localhost'):
                 scheme = 'http'                   # no ssl for localhost
